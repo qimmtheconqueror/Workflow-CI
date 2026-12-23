@@ -1,0 +1,57 @@
+name: Retraining model churn
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - MLProject/**
+      - .github/workflows/training.yml
+
+permissions:
+  contents: read
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv venv --python 3.12.7
+      - run: uv pip install -r MLProject/requirements.txt
+      - name: Jalankan MLflow Project
+        run: |
+          export MLFLOW_TRACKING_URI="file://$RUNNER_TEMP/mlruns"
+          export MODEL_EXPORT_DIR="$RUNNER_TEMP/telco"
+          uv run mlflow run MLProject --env-manager local --experiment-name telco-ci
+      - name: Validasi dan kemas model
+        run: |
+          test -s "$RUNNER_TEMP/telco/model/MLmodel"
+          MODEL_DIR="$RUNNER_TEMP/telco/model" uv run --no-project python -c "import os, mlflow; model=mlflow.pyfunc.load_model(os.environ['MODEL_DIR']); print(model.predict(model.metadata.load_input_example(os.environ['MODEL_DIR'])))"
+          tar -czf telco-churn-model.tar.gz -C "$RUNNER_TEMP/telco" model
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telco-churn-model
+          path: telco-churn-model.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: train
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: telco-churn-model
+      - name: Publikasikan model ke GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: >
+          gh release create "model-$RUN_ID-$RUN_ATTEMPT" telco-churn-model.tar.gz
+          --target "$GITHUB_SHA" --title "Telco churn model $RUN_ID (percobaan $RUN_ATTEMPT)"
+          --notes "Dilatih oleh GitHub Actions pada commit $GITHUB_SHA.
+          Run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
